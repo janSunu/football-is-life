@@ -17,7 +17,25 @@
     { key: 'D3', title: '경기일 3', ids: ['M7', 'M8', 'M9'] },
     { key: 'SF', title: '준결승', ids: ['SF1', 'SF2'] },
     { key: 'F', title: '결승', ids: ['F'] },
+    { key: 'AS', title: '올스타전', ids: ['AS'] },
   ];
+  // All-star game: 1학년 vs 2학년. These two teams sit outside the groups and
+  // their match counts for nothing in the standings or the stats.
+  const ALLSTAR = [
+    { id: 'AS-1', grade: 1, color: '#8a1c2b' },
+    { id: 'AS-2', grade: 2, color: '#1f3a5f' },
+  ];
+  // Adds the all-star teams and match to data that predates them.
+  function ensureAllStar(d) {
+    for (const a of ALLSTAR) {
+      if (!d.teams.some(t => t.id === a.id)) d.teams.push({ id: a.id, allstar: true });
+    }
+    if (!d.matches.some(m => m.id === 'AS')) {
+      const no = Math.max(0, ...d.matches.map(m => m.no || 0)) + 1;
+      d.matches.push({ id: 'AS', no, stage: 'allstar', home: 'AS-1', away: 'AS-2', date: null, done: false, hs: null, as: null });
+    }
+    return d;
+  }
   const PEN_ROUNDS = 5;
   const FF_GOALS = 3; // a forfeit is recorded as 3:0
 
@@ -131,19 +149,26 @@
 
   // ---------- teams ----------
   function classNo(id) { return Number(id.split('-')[1]); }
+  function isAllStar(id) { return typeof id === 'string' && id.startsWith('AS-'); }
   function teamObj(id) { return state.teams[id] || { id }; }
-  function rawName(id) { const t = teamObj(id); return (t.name && t.name.trim()) || `2학년 ${classNo(id)}반`; }
+  function defaultName(id) { return isAllStar(id) ? `${classNo(id)}학년 올스타` : `2학년 ${classNo(id)}반`; }
+  function defaultShort(id) { return isAllStar(id) ? `${classNo(id)}학년` : `${classNo(id)}반`; }
+  function defaultColor(id) {
+    if (isAllStar(id)) return (ALLSTAR.find(a => a.id === id) || {}).color || '#444444';
+    return DEFAULT_COLOR[classNo(id)] || '#666666';
+  }
+  function rawName(id) { const t = teamObj(id); return (t.name && t.name.trim()) || defaultName(id); }
   function teamName(id) { return esc(rawName(id)); }
   // Compact name for tight rows: the custom name, or just the class.
-  function teamShort(id) { const t = teamObj(id); return esc((t.name && t.name.trim()) || `${classNo(id)}반`); }
-  function colorOf(id) { const c = teamObj(id).color; return validColor(c) ? c : DEFAULT_COLOR[classNo(id)] || '#666666'; }
+  function teamShort(id) { const t = teamObj(id); return esc((t.name && t.name.trim()) || defaultShort(id)); }
+  function colorOf(id) { const c = teamObj(id).color; return validColor(c) ? c : defaultColor(id); }
   function logoOf(id) { const l = teamObj(id).logo; return validLogo(l) ? l : null; }
 
   function crestFor(t, size = '') {
     if (t.logo) return `<span class="crest logo ${size}"><img src="${t.logo}" alt=""></span>`;
-    return `<span class="crest tc ${size}" style="${tcVars(t.color)}">${t.no}</span>`;
+    return `<span class="crest tc ${t.serif ? 'serif' : ''} ${size}" style="${tcVars(t.color)}">${t.no}</span>`;
   }
-  function teamLook(id) { return { no: classNo(id), color: colorOf(id), logo: logoOf(id), name: teamName(id) }; }
+  function teamLook(id) { return { no: classNo(id), color: colorOf(id), logo: logoOf(id), name: teamName(id), serif: isAllStar(id) }; }
   function crest(id, size) { return crestFor(teamLook(id), size); }
   function phCrest(text, size = '') { return `<span class="crest ph ${size}">${text}</span>`; }
 
@@ -158,6 +183,7 @@
   function stageLabel(m) {
     if (m.stage === 'group') return `${m.group}조`;
     if (m.stage === 'sf') return m.id === 'SF1' ? '준결승 1' : '준결승 2';
+    if (m.stage === 'allstar') return '올스타전';
     return '결승';
   }
   function roundOf(m) { return ROUNDS.find(r => r.ids.includes(m.id)); }
@@ -168,7 +194,7 @@
 
   // Teams playing a match: fixed for group games, resolved for knockouts.
   function sidesOf(m) {
-    if (m.stage === 'group') return { home: { team: m.home }, away: { team: m.away } };
+    if (m.stage === 'group' || m.stage === 'allstar') return { home: { team: m.home }, away: { team: m.away } };
     return state.view.sides[m.id];
   }
   function slotView(slot, size, short) {
@@ -287,6 +313,7 @@
     }
   }
   function setData(data) {
+    ensureAllStar(data);
     data.lots = data.lots || {};
     data.league = data.league || {};
     state.data = data;
@@ -301,6 +328,7 @@
     status('저장 중...');
     for (let attempt = 0; attempt < 3; attempt++) {
       const { data, sha } = await readRemote();
+      ensureAllStar(data);
       data.lots = data.lots || {};
       data.league = data.league || {};
       mutate(data);
@@ -344,7 +372,7 @@
   function scorerTable() {
     const map = new Map();
     for (const m of state.data.matches) {
-      if (!L.isScored(m)) continue;
+      if (!L.isScored(m) || m.stage === 'allstar') continue;
       const sides = sidesOf(m);
       for (const g of goalsOf(m)) {
         if (g.og) continue;
@@ -372,7 +400,7 @@
   // Matches a team has actually played: finished, and not decided by a forfeit.
   function teamPlayed(team) {
     return state.data.matches.filter(m => {
-      if (!L.isScored(m) || m.ff) return false;
+      if (!L.isScored(m) || m.ff || m.stage === 'allstar') return false;
       const s = sidesOf(m);
       return s.home.team === team || s.away.team === team;
     }).length;
@@ -383,11 +411,13 @@
   }
   function namesFor(team) {
     const names = new Set();
+    // The 2학년 all-star side is made of league players, so suggest all of them.
+    const pool = id => id === team || (team === 'AS-2' && !isAllStar(id));
     for (const m of state.data.matches) {
       const sides = sidesOf(m);
       for (const g of goalsOf(m)) {
         if (g.og) continue;
-        if ((g.s === 'h' ? sides.home : sides.away).team === team) names.add(g.n.trim());
+        if (pool((g.s === 'h' ? sides.home : sides.away).team)) names.add(g.n.trim());
       }
     }
     return [...names].sort((a, b) => a.localeCompare(b, 'ko'));
@@ -429,6 +459,7 @@
     const t = todayStr();
     const last = state.data.matches.filter(m => m.date && m.date <= t).sort(byDate).pop();
     if (!last) return 0;
+    if (last.id === 'F' && L.isScored(last)) return ROUNDS.findIndex(r => r.key === 'AS');
     return ROUNDS.findIndex(r => r.ids.includes(last.id));
   }
 
@@ -666,9 +697,9 @@
 
   // ---------- stats tab ----------
   function teamTotals() {
-    const rows = Object.fromEntries(state.data.teams.map(t => [t.id, { team: t.id, p: 0, gf: 0, ga: 0 }]));
+    const rows = Object.fromEntries(state.data.teams.filter(t => !isAllStar(t.id)).map(t => [t.id, { team: t.id, p: 0, gf: 0, ga: 0 }]));
     for (const m of state.data.matches) {
-      if (!L.isScored(m) || m.ff) continue;
+      if (!L.isScored(m) || m.ff || m.stage === 'allstar') continue;
       const s = sidesOf(m);
       if (!s.home.team || !s.away.team) continue;
       const h = rows[s.home.team], a = rows[s.away.team];
@@ -818,6 +849,8 @@
     if (m.stage === 'group') {
       const t = state.view.tables.find(x => x.group === m.group);
       body += `<div class="sheet-sec">${m.group}조 순위</div><div class="mini">${miniTable(t, [m.home, m.away])}</div>`;
+    } else if (m.stage === 'allstar') {
+      body += '<div class="sheet-sec">올스타전</div><p class="lead" style="margin-bottom:16px">1학년 대표와 2학년 대표가 맞붙는 이벤트 경기. 순위와 득점 기록에는 들어가지 않음.</p>';
     } else {
       const label = { SF1: 'A조 1위 vs B조 1위', SF2: 'C조 1위 vs 와일드카드', F: '준결승 1 승자 vs 준결승 2 승자' }[m.id];
       body += `<div class="sheet-sec">대진</div><p class="lead" style="margin-bottom:16px">${label}</p>`;
@@ -1050,7 +1083,7 @@
   }
   function teamMatches(id) {
     return state.data.matches.filter(m => {
-      if (m.stage === 'group') return m.home === id || m.away === id;
+      if (m.stage === 'group' || m.stage === 'allstar') return m.home === id || m.away === id;
       const s = state.view.sides[m.id];
       return s.home.team === id || s.away.team === id;
     }).sort(byNo);
@@ -1058,13 +1091,35 @@
   function teamHero(look, sub) {
     const big = look.logo
       ? `<span class="th-logo"><img src="${look.logo}" alt=""></span>`
-      : `<span class="crest xxl inv">${look.no}</span>`;
+      : `<span class="crest xxl inv ${look.serif ? 'serif' : ''}">${look.no}</span>`;
     return `<div class="hero team-hero tc" style="${tcVars(look.color)}">
       <div class="grip"></div>
       <div class="th-row">${big}<div class="th-text"><div class="th-name${look.wd ? ' wd' : ''}">${look.name}</div><div class="th-sub">${sub}</div></div></div>
     </div>`;
   }
+  function openAllStarTeam(id) {
+    const ms = teamMatches(id);
+    const goals = new Map();
+    for (const m of ms) {
+      if (!L.isScored(m)) continue;
+      const side = m.home === id ? 'h' : 'a';
+      goalsOf(m).filter(g => g.s === side && !g.og).forEach(g => goals.set(g.n.trim(), (goals.get(g.n.trim()) || 0) + 1));
+    }
+    const list = [...goals].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko'));
+    const body = `
+      <div class="sheet-sec">경기</div>
+      <div class="sheet-list">${ms.map(fixtureRow).join('')}</div>
+      ${list.length ? `<div class="sheet-sec">득점</div><div class="sheet-list">${list.map(([n, c]) => `<div class="team-item static"><span class="nm">${esc(n)}</span><b class="goals-n">${c}골</b></div>`).join('')}</div>` : ''}
+      <div class="btns">
+        ${isAdmin() ? `<button class="btn" type="button" data-act="team-edit" data-id="${id}">팀 꾸미기</button>` : ''}
+        <button class="btn" type="button" data-act="close">닫기</button>
+      </div>`;
+    const t = teamObj(id);
+    const sub = t.name && t.name.trim() ? `${classNo(id)}학년 올스타` : '올스타전';
+    openSheet(body, teamHero(teamLook(id), sub));
+  }
   function openTeam(id) {
+    if (isAllStar(id)) { openAllStarTeam(id); return; }
     const { row, pos, table } = teamPosition(id);
     const t = teamObj(id);
     const posText = t.withdrawn ? `${t.group}조 기권` : table.done && row.tied ? `${t.group}조 ?위` : `${t.group}조 ${pos}위`;
@@ -1121,8 +1176,8 @@
   function openTeamList() {
     const body = `<h2>팀 꾸미기</h2>
       <p class="lead">팀을 골라 이름, 팀 컬러, 로고를 바꿀 수 있음. 바꾼 색과 로고는 경기, 순위, 토너먼트 화면 전체에 쓰임.</p>
-      ${L.GROUPS.map(g => `<div class="sheet-sec">${g}조</div><div class="sheet-list">
-        ${state.data.teams.filter(t => t.group === g).map(t => `<button class="team-item" type="button" data-act="team-edit" data-id="${t.id}">
+      ${[...L.GROUPS.map(g => [`${g}조`, t => t.group === g]), ['올스타전', t => isAllStar(t.id)]].map(([label, pick]) => `<div class="sheet-sec">${label}</div><div class="sheet-list">
+        ${state.data.teams.filter(pick).map(t => `<button class="team-item" type="button" data-act="team-edit" data-id="${t.id}">
           ${nameCell(t.id)}<span class="sp"></span><span class="sw" style="background:${colorOf(t.id)}"></span>${ICON.chev}</button>`).join('')}
       </div>`).join('')}
       <div class="btns" style="margin-top:16px"><button class="btn" type="button" data-act="close">닫기</button></div>`;
@@ -1133,8 +1188,9 @@
       no: classNo(teamDraft.id),
       color: teamDraft.color,
       logo: teamDraft.logo,
-      name: esc((teamDraft.name || '').trim() || `2학년 ${classNo(teamDraft.id)}반`),
+      name: esc((teamDraft.name || '').trim() || defaultName(teamDraft.id)),
       wd: teamDraft.withdrawn,
+      serif: isAllStar(teamDraft.id),
     };
   }
   function openTeamEdit(id) {
@@ -1143,8 +1199,8 @@
     const left = state.data.matches.filter(m => m.stage === 'group' && !m.done && (m.home === id || m.away === id)).length;
     const body = `
       <div class="field"><label for="f-name">팀 이름</label>
-        <input id="f-name" class="input" maxlength="12" value="${esc(teamDraft.name)}" placeholder="2학년 ${classNo(id)}반">
-        <p class="hint">비워 두면 2학년 ${classNo(id)}반으로 표시됨.</p></div>
+        <input id="f-name" class="input" maxlength="12" value="${esc(teamDraft.name)}" placeholder="${defaultName(id)}">
+        <p class="hint">비워 두면 ${defaultName(id)}으로 표시됨.</p></div>
       <div class="field"><span class="lab">팀 컬러</span>
         <div class="swatches">${SWATCHES.map(c => `<button type="button" class="swatch" data-act="swatch" data-c="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}
           <label class="swatch custom" aria-label="직접 고르기"><input type="color" id="f-color" value="${teamDraft.color}"><span>+</span></label>
@@ -1158,7 +1214,7 @@
           </div>
         </div>
         <p class="hint">정사각형에 배경이 투명한 PNG가 가장 깔끔함. 160px로 줄여서 저장됨.</p></div>
-      <div class="field"><span class="lab">대회 기권</span>
+      <div class="field" ${isAllStar(id) ? 'hidden' : ''}><span class="lab">대회 기권</span>
         <label class="check wd-check"><input type="checkbox" id="f-wd" ${teamDraft.withdrawn ? 'checked' : ''}><span class="t">이 팀 기권 처리</span></label>
         <p class="hint">${teamDraft.withdrawn
           ? '체크를 풀면 기권으로 처리됐던 남은 경기가 다시 예정 경기로 돌아감.'
@@ -1187,11 +1243,11 @@
   async function saveTeam(btn) {
     const { id, color, logo, withdrawn } = teamDraft;
     const name = (teamDraft.name || '').trim().slice(0, 12);
-    const label = name || `2학년 ${classNo(id)}반`;
+    const label = name || defaultName(id);
     await runSave(btn, () => save(d => {
       const t = d.teams.find(x => x.id === id);
-      if (name && name !== `2학년 ${classNo(id)}반`) t.name = name; else delete t.name;
-      if (color.toLowerCase() !== DEFAULT_COLOR[classNo(id)]) t.color = color.toLowerCase(); else delete t.color;
+      if (name && name !== defaultName(id)) t.name = name; else delete t.name;
+      if (color.toLowerCase() !== defaultColor(id)) t.color = color.toLowerCase(); else delete t.color;
       if (logo) t.logo = logo; else delete t.logo;
       const was = !!t.withdrawn;
       if (withdrawn) t.withdrawn = true; else delete t.withdrawn;
